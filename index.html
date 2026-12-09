@@ -572,7 +572,8 @@ function sampleStory(){
   s.turns.push({id:uid(),role:'story',text,t:Date.now(),choices:st.choices,changes:applyState(s,st),before});
   return s;
 }
-const defApi=()=>({provider:'anthropic',keys:{},models:{},endpoint:'',temperature:0.9,maxTokens:1500,context:30});
+const defApi=()=>({provider:'anthropic',keys:{},models:{},endpoint:'',temperature:0.9,maxTokens:4000,context:30});
+let lastFinish='';const TRUNC=['max_tokens','MAX_TOKENS','length'];
 
 
 let busyFor=null,errFor=null,lastErr='',editing=null;
@@ -632,7 +633,7 @@ function renderPage(){
     }else{
       const chg=(m.changes||[]).length?`<div class="chg">${m.changes.map(c=>`<span class="${esc(c.k||'')}">${esc(c.t)}</span>`).join('')}</div>`:'';
       const end=m.ending?`<div class="ending ${esc(m.ending.type)}"><small>${esc(END_LABEL[m.ending.type]||'結局')}</small><h3>${esc(m.ending.title)}</h3>${m.ending.summary?`<p>${esc(m.ending.summary)}</p>`:''}<div class="row">${last?'<button class="btn pri" data-a="rewind">回到上一個決定</button><button class="btn" data-a="restart">從頭開始</button>':''}</div></div>`:'';
-      h+=`<div class="turn story" data-id="${esc(m.id)}"><div class="prose">${m.text.split(/\n+/).filter(x=>x.trim()).map(p=>`<p>${fmt(p.trim())}</p>`).join('')}</div>${chg}${end}<div class="acts">${last?'<button data-a="regen">重寫這一段</button>':''}<button data-a="edit">編輯</button><button data-a="copy">複製</button>${last?'<button data-a="del">刪除</button>':''}</div></div>`;
+      h+=`<div class="turn story" data-id="${esc(m.id)}"><div class="prose">${m.text.split(/\n+/).filter(x=>x.trim()).map(p=>`<p>${fmt(p.trim())}</p>`).join('')}</div>${chg}${last&&m.noState&&!m.ending?`<div class="chg"><span class="down">${m.cut?'這段被截斷，沒有數值變化':'這段沒有數值變化'}</span><button class="btn" data-a="fixstate" style="min-height:36px;padding:4px 14px;font-size:14px">補算這段的變化</button></div>`:''}${end}<div class="acts">${last?'<button data-a="regen">重寫這一段</button>':''}<button data-a="edit">編輯</button><button data-a="copy">複製</button>${last?'<button data-a="del">刪除</button>':''}</div></div>`;
     }
   });
   if(errFor===s.id&&lastErr)h+=`<div class="err">${esc(lastErr)}<div class="row"><button class="btn" data-a="retry">再試一次</button><button class="btn" data-a="apiset">打開模型連線</button></div></div>`;
@@ -754,12 +755,14 @@ async function callAPI(system,messages,over={}){
   if(!model)throw new Error('還沒有填模型名稱，請到「模型連線」填入。');
   if(p==='anthropic'){
     const j=await post('https://api.anthropic.com/v1/messages',{'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},{model,max_tokens:max,temperature:Math.min(1,temp),system,messages});
+    lastFinish=j.stop_reason||'';
     return (j.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('');
   }
   if(p==='gemini'){
-    const j=await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,{},{systemInstruction:{parts:[{text:system}]},contents:messages.map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]})),generationConfig:{temperature:temp,maxOutputTokens:max}});
+    const j=await post(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,{},{systemInstruction:{parts:[{text:system}]},contents:messages.map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]})),generationConfig:{temperature:temp,maxOutputTokens:Math.max(max,8192)}});
     if(j.promptFeedback?.blockReason)throw new Error('Gemini 擋下了這則內容（'+j.promptFeedback.blockReason+'）。');
-    return (j.candidates?.[0]?.content?.parts||[]).map(x=>x.text||'').join('');
+    lastFinish=j.candidates?.[0]?.finishReason||'';
+    return (j.candidates?.[0]?.content?.parts||[]).filter(x=>!x.thought).map(x=>x.text||'').join('');
   }
   const base=p==='openai'?'https://api.openai.com/v1':(a.endpoint||'').trim().replace(/\/+$/,'');
   if(!base)throw new Error('自訂供應商需要填寫 API 端點。');
@@ -769,10 +772,25 @@ async function callAPI(system,messages,over={}){
   if(!(p==='openai'&&reasoning))body.temperature=temp;
   if(p==='openai')body.max_completion_tokens=reasoning?Math.max(max,4096):max;else body.max_tokens=max;
   const j=await post(url,{Authorization:'Bearer '+key},body);
+  lastFinish=j.choices?.[0]?.finish_reason||'';
   const ct=j.choices?.[0]?.message?.content;
   return Array.isArray(ct)?ct.map(x=>x.text||'').join(''):(ct||'');
 }
 
+async function fixState(s,m){
+  if(busyFor||!m||m!==s.turns[s.turns.length-1])return;
+  busyFor=s.id;renderTop();renderPage();
+  try{
+    const raw=await callAPI(buildSystem(s),[{role:'user',content:`以下是故事最新的一段：\n\n${m.text}\n\n不要重寫或續寫故事。請只根據這一段，輸出它造成的狀態更新，格式是 <state>{…}</state>。`}],{maxTokens:2000});
+    const st=splitState(raw).st||(()=>{try{return JSON.parse((raw.match(/\{[\s\S]*\}/)||[''])[0])}catch(e){return null}})();
+    if(!st)throw new Error('還是沒有拿到格式正確的狀態更新，可以再按一次，或換一個模型試試。');
+    m.changes=(m.changes||[]).concat(applyState(s,st));
+    if(!m.choices?.length&&Array.isArray(st.choices))m.choices=st.choices.map(str).filter(Boolean).slice(0,3);
+    const ending=normEnding(st.ending,s);if(ending){m.ending=ending;m.choices=[];recordEnding(s,ending)}
+    m.noState=false;save();toast(m.changes.length?'已補上這段的變化':'這段沒有造成變化');
+  }catch(e){toast(e.message||'補算失敗')}
+  finally{busyFor=null;renderAll()}
+}
 async function reply(){
   const s=cur();if(busyFor)return;
   busyFor=s.id;errFor=null;lastErr='';renderTop();renderPage();
@@ -783,9 +801,10 @@ async function reply(){
     const before=clone(s.state);
     const changes=applyState(s,st);
     const ending=normEnding(st?.ending,s);
-    s.turns.push({id:uid(),role:'story',text,t:Date.now(),choices:!ending&&Array.isArray(st?.choices)?st.choices.map(str).filter(Boolean).slice(0,3):[],changes,before,ending});
+    const cut=TRUNC.includes(lastFinish);
+    s.turns.push({id:uid(),role:'story',text,t:Date.now(),choices:!ending&&Array.isArray(st?.choices)?st.choices.map(str).filter(Boolean).slice(0,3):[],changes,before,ending,noState:!st,cut});
     if(ending){recordEnding(s,ending);toast(`${END_LABEL[ending.type]}：${ending.title}`)}
-    else if(!st)toast('這段沒有收到狀態更新，人物與物品維持原樣');
+    else if(!st)toast(cut?'這段太長被截斷，沒寫到數值變化。可以按「補算這段的變化」，或調高輸出上限':'這段沒有附上數值變化，可以按「補算這段的變化」');
     save();
   }catch(e){errFor=s.id;lastErr=e.message||String(e)}
   finally{busyFor=null;renderAll()}
@@ -831,7 +850,7 @@ if(!S||!Array.isArray(S.stories)||!S.stories.length){
   S={api:Object.assign(defApi(),api||{},api?{maxTokens:Math.max(1500,api.maxTokens||0)}:{}),stories:[sampleStory()],cur:null};
 }
 S.prefs=Object.assign({gender:'',romance:'',endings:'normal'},S.prefs||{});
-S.api=Object.assign(defApi(),S.api||{});S.api.keys=S.api.keys||{};S.api.models=S.api.models||{};
+S.api=Object.assign(defApi(),S.api||{});if(!S.api.maxTokens||S.api.maxTokens<=1500)S.api.maxTokens=4000;S.api.keys=S.api.keys||{};S.api.models=S.api.models||{};
 S.stories=S.stories.map(norm);
 if(!S.stories.find(s=>s.id===S.cur))S.cur=S.stories[0].id;
 
@@ -946,6 +965,7 @@ $('#page').addEventListener('click',e=>{
     case 'copy':copyText(s.turns[i].text);break;
     case 'del':if(i===s.turns.length-1){dropLast(s);save();renderAll()}break;
     case 'retry':lastErr='';errFor=null;reply();break;
+    case 'fixstate':fixState(s,s.turns[i]);break;
     case 'rewind':{dropLast(s);const l=s.turns[s.turns.length-1];if(l?.role==='you'){s.turns.pop();$('#input').value=l.text;grow()}save();renderAll();$('#input').focus();toast('回到你做決定之前，換個選擇吧');break}
     case 'restart':restart(s);editing=null;errFor=null;save();renderAll();toast('故事回到開場，已達成的結局會保留');break;
     case 'apiset':openSheet('api');break;
