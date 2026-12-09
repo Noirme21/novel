@@ -267,7 +267,7 @@ svg.i{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stro
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
         <span><b>模型連線</b><small id="apiSum"></small></span>
       </button>
-      <p class="ver">戀語 版本 1.5（12/9）</p>
+      <p class="ver">戀語 版本 1.6（12/9）</p>
     </div>
   </aside>
 
@@ -386,6 +386,7 @@ svg.i{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stro
     <div class="pane" data-p="rules">
       <label class="f">重要記憶<textarea id="r-mem" data-c="memory" style="min-height:120px" placeholder="例如：我答應過師姐不把那件事說出去。"></textarea><small>每一段故事 AI 都會讀到，不會因為故事變長而忘記。</small></label>
       <label class="f">每段長度<select id="r-len" data-c="opts.length"><option value="short">短，節奏快</option><option value="mid">適中</option><option value="long">長，描寫細膩</option></select></label>
+      <label class="chk"><input type="checkbox" id="r-fix" data-c="opts.autoFix"><span>沒收到數值時自動補算<small>有些模型常忘記附上數值變化，開啟後會自動再問一次（每段可能多用一次額度）</small></span></label>
       <label class="chk"><input type="checkbox" id="r-ch" data-c="opts.choices"><span>每段提供行動選項<small>每段故事後給三個可以點的選項，也可以照樣自由輸入</small></span></label>
       <label class="chk"><input type="checkbox" id="r-npc" data-c="opts.npc"><span>讓新人物登場<small>劇情需要時，AI 會安排新角色出現並記進人物名冊</small></span></label>
       <label class="f">新人物出現頻率<select id="r-fq" data-c="opts.npcFreq"><option value="low">偶爾</option><option value="mid">適中</option><option value="high">經常</option></select></label>
@@ -532,7 +533,7 @@ const SID=['aff','trust','sus','s4','s5'];
 function ensureVals(s,n){if(!n.vals||typeof n.vals!=='object')n.vals={};if(n.affection!=null){if(n.vals.aff==null)n.vals.aff=Number(n.affection)||50;delete n.affection}for(const t of s.stats)if(typeof n.vals[t.id]!=='number')n.vals[t.id]=t.start}
 function byName(s,o){const r={};for(const k in (o||{})){const t=s.stats.find(x=>x.name===k);if(t)r[t.id]=clamp(Number(o[k])||0)}return r}
 const blankState=()=>({time:'',location:'',identity:'',reputation:'',items:[],goal:'',events:[],npcs:[]});
-const blankStory=()=>({id:uid(),title:'',lead:{name:'新角色',tagline:'',avatar:'',callUser:'',appearance:'',personality:'',style:'',background:'',relation:''},world:{name:'',setting:'',rules:'',extra:''},user:{name:'',persona:'',gender:'',romance:''},opening:'',openingChoices:[],memory:'',opts:{length:'mid',choices:true,npc:true,npcFreq:'mid',extra:'',endings:'normal'},stats:DEF_STATS(),endings:[],initState:blankState(),state:blankState(),turns:[],sample:false});
+const blankStory=()=>({id:uid(),title:'',lead:{name:'新角色',tagline:'',avatar:'',callUser:'',appearance:'',personality:'',style:'',background:'',relation:''},world:{name:'',setting:'',rules:'',extra:''},user:{name:'',persona:'',gender:'',romance:''},opening:'',openingChoices:[],memory:'',opts:{length:'mid',choices:true,npc:true,npcFreq:'mid',extra:'',endings:'normal',autoFix:true},stats:DEF_STATS(),endings:[],initState:blankState(),state:blankState(),turns:[],sample:false});
 function norm(s){
   const b=blankStory();
   const o=Object.assign(b,s,{lead:Object.assign(b.lead,s.lead||{}),world:Object.assign(b.world,s.world||{}),user:Object.assign(b.user,s.user||{}),opts:Object.assign(b.opts,s.opts||{}),initState:Object.assign(blankState(),s.initState||{}),state:Object.assign(blankState(),s.state||{}),turns:Array.isArray(s.turns)?s.turns.filter(t=>t&&typeof t.text==='string'):[],id:s.id||uid()});
@@ -695,14 +696,23 @@ function buildMsgs(s){
   out[out.length-1]={role:'user',content:out[out.length-1].content+'\n\n（系統提醒：寫完這段故事後，最後一定要附上 <state>{…}</state> 狀態更新。）'};
   return out;
 }
+function looseJSON(t){
+  if(!t)return null;
+  try{return JSON.parse(t)}catch(e){}
+  let x=t.replace(/[“”＂]/g,'"').replace(/[‘’]/g,"'").replace(/```(json)?/gi,'').replace(/\/\/[^\n"]*$/gm,'').replace(/,(\s*[}\]])/g,'$1').replace(/：(?=\s*["\[{\d-])/g,':').replace(/，(?=\s*")/g,',').replace(/\bNone\b|\bnull\b/g,'null').replace(/([{,]\s*)'([^']+)'\s*:/g,'$1"$2":').replace(/:\s*\+(\d)/g,':$1');
+  try{return JSON.parse(x)}catch(e){}
+  const a=x.indexOf('{'),b=x.lastIndexOf('}');
+  if(a>-1&&b>a){try{return JSON.parse(x.slice(a,b+1))}catch(e){}}
+  return null;
+}
 function splitState(raw){
   let st=null,text=raw;
   const m=raw.match(/<state>([\s\S]*?)(<\/state>|$)/i);
-  if(m){text=raw.slice(0,m.index);const body=m[1].replace(/```(json)?/gi,'');const a=body.indexOf('{'),b=body.lastIndexOf('}');if(a>-1&&b>a){try{st=JSON.parse(body.slice(a,b+1))}catch(e){}}}
+  if(m){text=raw.slice(0,m.index);const body=m[1].replace(/```(json)?/gi,'');const a=body.indexOf('{'),b=body.lastIndexOf('}');if(a>-1&&b>a)st=looseJSON(body.slice(a,b+1))}
   else{
     const f=raw.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```\s*$/);
-    if(f){try{st=JSON.parse(f[1]);text=raw.slice(0,f.index)}catch(e){}}
-    if(!st){const k=raw.search(/\{\s*"(time|location|npcs|choices|events|items_add|goal|ending)"/);if(k>-1){const b=raw.lastIndexOf('}');try{st=JSON.parse(raw.slice(k,b+1));text=raw.slice(0,k).replace(/(【?狀態(更新)?】?|state)\s*[:：]?\s*$/i,'')}catch(e){}}}
+    if(f){st=looseJSON(f[1]);if(st)text=raw.slice(0,f.index)}
+    if(!st){const k=raw.search(/\{\s*["“]?(time|location|npcs|choices|events|items_add|items_remove|goal|ending|identity|reputation)["”]?\s*[:：]/);if(k>-1){const b=raw.lastIndexOf('}');st=looseJSON(raw.slice(k,b+1));if(st)text=raw.slice(0,k).replace(/(【?狀態(更新)?】?|state|```(json)?)\s*[:：]?\s*$/i,'')}}
   }
   return {text:text.replace(/<\/?state>/gi,'').trim(),st};
 }
@@ -780,18 +790,20 @@ async function callAPI(system,messages,over={}){
   return Array.isArray(ct)?ct.map(x=>x.text||'').join(''):(ct||'');
 }
 
-async function fixState(s,m){
-  if(busyFor||!m||m!==s.turns[s.turns.length-1])return;
-  busyFor=s.id;renderTop();renderPage();
-  try{
+async function fixCore(s,m){
     const raw=await callAPI(buildSystem(s),[{role:'user',content:`以下是故事最新的一段：\n\n${m.text}\n\n不要重寫或續寫故事。請只根據這一段，輸出它造成的狀態更新，格式是 <state>{…}</state>。`}],{maxTokens:2000});
-    const st=splitState(raw).st||(()=>{try{return JSON.parse((raw.match(/\{[\s\S]*\}/)||[''])[0])}catch(e){return null}})();
+    const st=splitState(raw).st||looseJSON((raw.match(/\{[\s\S]*\}/)||[''])[0]);
     if(!st)throw new Error('還是沒有拿到格式正確的狀態更新，可以再按一次，或換一個模型試試。');
     m.changes=(m.changes||[]).concat(applyState(s,st));
     if(!m.choices?.length&&Array.isArray(st.choices))m.choices=st.choices.map(str).filter(Boolean).slice(0,3);
     const ending=normEnding(st.ending,s);if(ending){m.ending=ending;m.choices=[];recordEnding(s,ending)}
-    m.noState=false;save();toast(m.changes.length?'已補上這段的變化':'這段沒有造成變化');
-  }catch(e){toast(e.message||'補算失敗')}
+    m.noState=false;save();return m.changes.length;
+}
+async function fixState(s,m){
+  if(busyFor||!m||m!==s.turns[s.turns.length-1])return;
+  busyFor=s.id;renderTop();renderPage();
+  try{const n=await fixCore(s,m);toast(n?'已補上這段的變化':'這段沒有造成變化')}
+  catch(e){toast(e.message||'補算失敗')}
   finally{busyFor=null;renderAll()}
 }
 async function reply(){
@@ -805,9 +817,12 @@ async function reply(){
     const changes=applyState(s,st);
     const ending=normEnding(st?.ending,s);
     const cut=TRUNC.includes(lastFinish);
-    s.turns.push({id:uid(),role:'story',text,t:Date.now(),choices:!ending&&Array.isArray(st?.choices)?st.choices.map(str).filter(Boolean).slice(0,3):[],changes,before,ending,noState:!st,cut});
+    const turn={id:uid(),role:'story',text,t:Date.now(),choices:!ending&&Array.isArray(st?.choices)?st.choices.map(str).filter(Boolean).slice(0,3):[],changes,before,ending,noState:!st,cut};
+    s.turns.push(turn);save();
+    if(!st&&s.opts.autoFix){renderPage();try{await fixCore(s,turn)}catch(e){}}
+    if(turn.ending&&!ending)toast(`${END_LABEL[turn.ending.type]}：${turn.ending.title}`);
     if(ending){recordEnding(s,ending);toast(`${END_LABEL[ending.type]}：${ending.title}`)}
-    else if(!st)toast(cut?'這段太長被截斷，沒寫到數值變化。可以按「補算這段的變化」，或調高輸出上限':'這段沒有附上數值變化，可以按「補算這段的變化」');
+    else if(turn.noState)toast(cut?'這段太長被截斷，沒寫到數值變化。可以按「補算這段的變化」，或調高輸出上限':'這段沒有附上數值變化，可以按「補算這段的變化」');
     save();
   }catch(e){errFor=s.id;lastErr=e.message||String(e)}
   finally{busyFor=null;renderAll()}
