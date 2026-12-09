@@ -282,6 +282,7 @@ svg.i{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stro
         <button data-m="export">匯出這個故事</button>
         <button data-m="import">匯入故事或角色卡</button>
         <button data-m="restart" class="danger">重新開始這個故事</button>
+        <button data-m="delete" class="danger">刪除這個故事</button>
       </div>
     </header>
 
@@ -944,6 +945,12 @@ document.addEventListener('click',e=>{if(!e.target.closest('#pop'))closePop()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){closePop();closePicker();closeSheet();closeDrawers()}});
 $('#pop').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b)return;const m=b.dataset.m,s=cur();
+  if(m==='delete'){e.stopPropagation();arm(b,`再按一次，永久刪除「${titleOf(s)}」`,()=>{
+    const name=titleOf(s);S.stories=S.stories.filter(x=>x.id!==s.id);
+    const empty=!S.stories.length;if(empty)S.stories.push(norm(blankStory()));
+    S.cur=S.stories[0].id;editing=null;errFor=null;save();renderAll();closePop();
+    toast(`已刪除「${name}」`);if(empty)openPicker();
+  });return}
   if(m==='restart'){e.stopPropagation();arm(b,'再按一次，回到開場重來',()=>{restart(s);s.sample=false;editing=null;errFor=null;save();renderAll();closePop();toast('故事已回到開場')});return}
   closePop();
   if(m==='tpl')openPicker();
